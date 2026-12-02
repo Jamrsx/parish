@@ -11,6 +11,8 @@ import EmptyState from './components/EmptyState';
 import ModalCloseButton from './components/ModalCloseButton';
 import StatusBadge from './components/StatusBadge';
 import ExpiryIndicator, { EXPIRY_WARN_MINUTES, expiryState } from './components/ExpiryIndicator';
+import DownpaymentIndicator from './components/DownpaymentIndicator';
+import DownpaymentDueModal from './components/DownpaymentDueModal';
 import { ServiceTypeIcon, getFilterServiceIcon } from './components/ServiceTypeIcon';
 import { getFormattedRequestContactNumber, formatPhilippinePhone, getResidencyLabel, shouldShowNonResidentAddress, getRequestFormAddress, isParishResident } from './components/requestHelpers';
 import { useBookedTimeSlots } from './hooks/useBookedTimeSlots';
@@ -131,6 +133,11 @@ const ManageRequests: React.FC = () => {
 
   const [serviceFilter, setServiceFilter] = useState<ServiceFilterType>('all');
   const [currentPage, setCurrentPage] = useState(1);
+  // 'pending' = waiting for approval; 'downpayment' = booked, waiting for the down payment
+  const [view, setView] = useState<'pending' | 'downpayment'>('pending');
+  const [awaitingCount, setAwaitingCount] = useState(0);
+  const [dueModal, setDueModal] = useState<ExtendedManageRequest | null>(null);
+  const [dueNotice, setDueNotice] = useState<string | null>(null);
   const [totalPages, setTotalPages] = useState(1);
   const [updating, setUpdating] = useState<number | null>(null);
 
@@ -233,13 +240,18 @@ const ManageRequests: React.FC = () => {
       setError(null);
 
       const filters: ManageRequestFilters & { page?: number } = {
-        status: 'pending', // Always filter for pending status
+        ...(view === 'downpayment' ? { downpayment: 'awaiting' as const } : { status: 'pending' as const }),
         form_type: serviceFilter !== 'all' ? serviceFilter : undefined,
         per_page: 10,
         page: currentPage,
       };
 
-      const response = await manageRequestAPI.getAll(filters);
+      const [response, awaitingRes] = await Promise.all([
+        manageRequestAPI.getAll(filters),
+        manageRequestAPI.getAll({ downpayment: 'awaiting', per_page: 1 }).catch(() => null),
+      ]);
+      const awaitingData = awaitingRes?.data?.data as { total?: number } | undefined;
+      setAwaitingCount(awaitingData?.total ?? 0);
 
       if (response.data?.success) {
         const responseData = response.data.data;
@@ -290,7 +302,7 @@ const ManageRequests: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [serviceFilter, currentPage]);
+  }, [serviceFilter, currentPage, view]);
 
   useEffect(() => {
     fetchRequests();
@@ -517,6 +529,26 @@ const ManageRequests: React.FC = () => {
   const updateStatus = async (request: ExtendedManageRequest, newStatus: ManageRequest['status']) => {
     // If approving, check for priest assignment
     if (newStatus === 'approved') {
+      // Other people want the same date and time: booking this one cancels theirs, so confirm first
+      const sameTime = request.same_time_pending_count ?? 0;
+      if (sameTime > 0) {
+        setConfirmModal({
+          isOpen: true,
+          title: 'Other requests for this time',
+          message: `${sameTime} other request${sameTime === 1 ? ' is' : 's are'} waiting for the same date and time. Booking this one cancels ${
+            sameTime === 1 ? 'it' : 'them'
+          }, and ${sameTime === 1 ? 'that parishioner is' : 'those parishioners are'} notified in the app to pick a new time or keep it cancelled. Continue?`,
+          variant: 'warning',
+          confirmText: 'Continue',
+          cancelText: 'Cancel',
+          onConfirm: () => {
+            setConfirmModal((prev) => ({ ...prev, isOpen: false }));
+            void updateStatus({ ...request, same_time_pending_count: 0 }, 'approved');
+          },
+        });
+        return;
+      }
+
       // Special intentions: approve without priest
       if (isSpecialIntentionRequest(request)) {
         setConfirmModal({
@@ -1160,8 +1192,12 @@ const ManageRequests: React.FC = () => {
     <div>
       <PageHeader
         icon={ClipboardList}
-        title="Pending Requests"
-        description={`${requests.length} request${requests.length !== 1 ? 's' : ''} awaiting action`}
+        title={view === 'pending' ? 'Pending Requests' : 'Awaiting Down Payment'}
+        description={
+          view === 'pending'
+            ? `${requests.length} request${requests.length !== 1 ? 's' : ''} awaiting action`
+            : `${requests.length} booking${requests.length !== 1 ? 's' : ''} waiting for the down payment`
+        }
         action={
           <button
             onClick={() => fetchRequests()}
@@ -1183,6 +1219,33 @@ const ManageRequests: React.FC = () => {
         }
       />
 
+      <div className="mb-4 inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1" role="tablist" aria-label="Request list">
+        {([
+          { key: 'pending', label: 'Pending approval', count: null },
+          { key: 'downpayment', label: 'Awaiting down payment', count: awaitingCount },
+        ] as const).map((tab) => (
+          <button
+            key={tab.key}
+            type="button"
+            role="tab"
+            aria-selected={view === tab.key}
+            onClick={() => {
+              setView(tab.key);
+              setCurrentPage(1);
+              setDueNotice(null);
+            }}
+            className={`inline-flex items-center gap-2 rounded-md px-3.5 py-1.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+              view === tab.key ? 'bg-white text-blue-700 shadow-sm ring-1 ring-slate-200' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            {tab.label}
+            {tab.count !== null && tab.count > 0 && (
+              <span className="rounded-full bg-amber-100 px-1.5 text-xs font-semibold tabular-nums text-amber-800">{tab.count}</span>
+            )}
+          </button>
+        ))}
+      </div>
+
       <div className="flex flex-wrap gap-2 mb-6">
         {serviceFilters.map(({ value, label }) => (
           <FilterPill
@@ -1195,6 +1258,19 @@ const ManageRequests: React.FC = () => {
         ))}
       </div>
 
+      {dueNotice && (
+        <div role="status" className="mb-3 flex items-start justify-between gap-3 rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-900">
+          <span className="flex items-center gap-2"><CheckCircle2 size={16} className="shrink-0 text-green-600" aria-hidden />{dueNotice}</span>
+          <button type="button" onClick={() => setDueNotice(null)} aria-label="Dismiss" className="text-green-800 hover:text-green-950">
+            <XCircle size={16} aria-hidden />
+          </button>
+        </div>
+      )}
+      {view === 'downpayment' && (
+        <p className="mb-4 text-sm text-slate-600">
+          Each booking must pay its down payment by the due date, or it is cancelled automatically. The parishioner is reminded a day before.
+        </p>
+      )}
       {overdue.length > 0 && (
         <div role="alert" className="mb-3 flex items-start gap-3 rounded-xl border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-900">
           <AlertTriangle size={18} className="mt-0.5 shrink-0 text-red-600" aria-hidden />
@@ -1226,7 +1302,7 @@ const ManageRequests: React.FC = () => {
               <th className="px-4 py-3">Service</th>
               <th className="px-4 py-3">Requested by</th>
               <th className="px-4 py-3">Schedule</th>
-              <th className="px-4 py-3">Time left</th>
+              <th className="px-4 py-3">{view === 'downpayment' ? 'Down payment' : 'Time left'}</th>
               <th className="px-4 py-3">Priest</th>
               <th className="px-4 py-3">Payment</th>
               <th className="px-4 py-3">Submitted</th>
@@ -1253,7 +1329,11 @@ const ManageRequests: React.FC = () => {
             ) : requests.length === 0 ? (
               <tr>
                 <td colSpan={8}>
-                  <EmptyState title="No pending requests found" description="All requests have been processed or no submissions yet." />
+                  {view === 'downpayment' ? (
+                    <EmptyState title="No bookings waiting for a down payment" description="Every booked service has paid its down payment." />
+                  ) : (
+                    <EmptyState title="No pending requests found" description="All requests have been processed or no submissions yet." />
+                  )}
                 </td>
               </tr>
             ) : (
@@ -1311,6 +1391,15 @@ const ManageRequests: React.FC = () => {
                     <td className="px-4 py-4 whitespace-nowrap">
                       <p className="font-medium text-slate-900">{formatDateOnly(request.preferred_date)}</p>
                       <p className="text-xs text-slate-500">{formatTimeDisplay12Hour(request.preferred_time)}</p>
+                      {isPending && (request.same_time_pending_count ?? 0) > 0 && (
+                        <p
+                          className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900"
+                          title="Booking one of these cancels the others for this time"
+                        >
+                          <Users size={12} aria-hidden />
+                          +{request.same_time_pending_count} other{request.same_time_pending_count === 1 ? '' : 's'} want this time
+                        </p>
+                      )}
                     </td>
                     <td className="px-4 py-4">
                       {isPending ? (
@@ -1319,6 +1408,12 @@ const ManageRequests: React.FC = () => {
                         ) : (
                           <span className="text-xs text-slate-500">Doesn&apos;t expire</span>
                         )
+                      ) : request.downpayment_state && request.downpayment_state !== 'none' ? (
+                        <DownpaymentIndicator
+                          amount={request.downpayment_amount}
+                          dueAt={request.downpayment_due_at}
+                          state={request.downpayment_state}
+                        />
                       ) : (
                         <StatusBadge status={request.status} label={getStatusLabel(request.status).toUpperCase()} />
                       )}
@@ -1391,6 +1486,16 @@ const ManageRequests: React.FC = () => {
                           <StatusBadge status="approved" label="Booked" />
                         ) : null}
 
+                        {isApproved && (request.downpayment_state === 'due' || request.downpayment_state === 'overdue') && (
+                          <button
+                            onClick={() => setDueModal(request)}
+                            disabled={isUpdating}
+                            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-50"
+                          >
+                            Change due date
+                          </button>
+                        )}
+
                         {canReschedule && (
                           <button
                             onClick={() => openRescheduleModal(request)}
@@ -1413,6 +1518,22 @@ const ManageRequests: React.FC = () => {
           </tbody>
         </table>
       </div>
+
+      {dueModal && (
+        <DownpaymentDueModal
+          requestId={dueModal.request_id}
+          label={`${getServiceLabel(dueModal)} for ${getUserFullName(dueModal.user)}`}
+          amount={dueModal.downpayment_amount ?? 0}
+          dueAt={dueModal.downpayment_due_at}
+          serviceDate={dueModal.preferred_date || ''}
+          onClose={() => setDueModal(null)}
+          onSaved={(_, message) => {
+            setDueModal(null);
+            setDueNotice(message);
+            fetchRequests();
+          }}
+        />
+      )}
 
       {/* Pagination */}
       {totalPages > 1 && (

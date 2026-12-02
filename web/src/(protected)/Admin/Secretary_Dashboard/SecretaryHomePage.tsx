@@ -29,6 +29,7 @@ import { ServiceTypeIcon } from "./components/ServiceTypeIcon";
 import { SecretaryListSkeleton, SecretaryStatSkeleton } from "./components/SecretarySkeletons";
 import { DonutChart } from "../components/MonthlyCharts";
 import IncomeSharingCard from "../components/IncomeSharingCard";
+import InsightsCard from "../components/InsightsCard";
 
 interface DashboardStats {
   totalRequests: number;
@@ -369,6 +370,8 @@ const SecretaryHomePage: React.FC = () => {
                     </div>
                   </div>
                 </div>
+
+                <InsightsCard forRole="secretary" year={selectedYear} month={selectedMonth} />
 
                 {monthly.sharing && (
                   <IncomeSharingCard sharing={monthly.sharing} periodLabel={monthly.month_label} />

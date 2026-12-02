@@ -239,6 +239,17 @@ export interface ManageRequest {
     completed_at?: string | null;
     /** Pending requests are auto-cancelled at this time (null when they don't expire) */
     expires_at?: string | null;
+    /** Down payment needed to keep a booking (null when none applies) */
+    downpayment_amount?: number | null;
+    /** Booking is cancelled if the down payment isn't paid by this time */
+    downpayment_due_at?: string | null;
+    downpayment_state?: 'none' | 'paid' | 'due' | 'overdue';
+    /** Lost its time to another booking; waiting for the parishioner to reschedule or keep it cancelled */
+    slot_conflict?: boolean;
+    slot_conflict_at?: string | null;
+    slot_conflict_choice?: 'rescheduled' | 'cancelled' | null;
+    /** Other pending requests for the same date and time (approving this one cancels them) */
+    same_time_pending_count?: number;
     /** Who marked it completed: secretary or priest */
     completed_by?: number | null;
     completed_by_name?: string | null;
@@ -303,6 +314,8 @@ export interface ManageRequestFilters {
     search?: string;
     per_page?: number;
     page?: number;
+    /** 'awaiting' = booked services still waiting for their down payment */
+    downpayment?: 'awaiting';
 }
 
 export interface PaymentData {
@@ -631,6 +644,10 @@ export const manageRequestAPI = {
  */
     assignPriest: (id: number, priestId: number) =>
         api.post<ApiResponse<ManageRequest>>(`/admin/requests/${id}/assign-priest`, { priest_id: priestId }),
+
+    /** Secretary changes the down payment due date (YYYY-MM-DD, between today and the service date) */
+    setDownpaymentDue: (id: number, dueDate: string) =>
+        api.post<ApiResponse<ManageRequest>>(`/admin/requests/${id}/downpayment-due`, { due_date: dueDate }),
 
     createWalkInBooking: (data: WalkInBookingPayload) => {
         console.log('Submitting walk-in booking:', data);

@@ -16,6 +16,7 @@ import { api, type Request } from '../../../../library/api';
 import { useAuth } from '../../../../context/AuthContext';
 import ParishionerHeader from '../../../../components/ParishionerHeader';
 import ResponsiveContainer from '../../../../components/ResponsiveContainer';
+import RescheduleConflictModal from '../../../../components/RescheduleConflictModal';
 import { useResponsive } from '../../../../hooks/useResponsive';
 
 type StatusFilter = 'all' | 'approved' | 'done' | 'cancelled' | 'pending';
@@ -289,6 +290,10 @@ export default function MyRequestsScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [selectedRequest, setSelectedRequest] = useState<Request | null>(null);
+  // Request whose time was booked by someone else: pick a new time, or keep it cancelled
+  const [conflictTarget, setConflictTarget] = useState<Request | null>(null);
+  const [conflictBusyId, setConflictBusyId] = useState<number | null>(null);
+  const [conflictNotice, setConflictNotice] = useState<string | null>(null);
   const [showDetailModal, setShowDetailModal] = useState(false);
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
@@ -396,6 +401,21 @@ export default function MyRequestsScreen() {
       }
     })();
   }, [now, requests, hasExpiringPending, fetchRequests, fetchUnpaidCount, effectiveExpiry]);
+
+  const keepConflictCancelled = async (request: Request) => {
+    setConflictBusyId(request.request_id);
+    try {
+      const res = await api.keepConflictCancelled(request.request_id);
+      console.log('[MyRequests] Keep cancelled', res);
+      setConflictNotice(res.success ? 'The request stays cancelled.' : res.message || 'Could not save your choice.');
+      await fetchRequests();
+    } catch (error) {
+      console.error('[MyRequests] Keep cancelled failed', error);
+      setConflictNotice('Could not save your choice. Check your connection and try again.');
+    } finally {
+      setConflictBusyId(null);
+    }
+  };
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -688,6 +708,58 @@ export default function MyRequestsScreen() {
                             {getBalanceDue(request) > 0
                               ? ` (Balance: ${formatPeso(getBalanceDue(request))})`
                               : ''}
+                          </Text>
+                        </View>
+                      ) : null}
+
+                      {request.slot_conflict ? (
+                        <View className="mb-3 bg-red-50 border border-red-200 rounded-xl px-3 py-3">
+                          <View className="flex-row items-start gap-2">
+                            <Ionicons name="alert-circle" size={18} color="#B91C1C" />
+                            <Text className="flex-1 text-xs font-semibold text-red-900">
+                              Your requested time was booked by another request, so this was cancelled. Pick a new date
+                              and time, or keep it cancelled.
+                            </Text>
+                          </View>
+                          <View className="flex-row gap-2 mt-3">
+                            <TouchableOpacity
+                              onPress={() => setConflictTarget(request)}
+                              disabled={conflictBusyId === request.request_id}
+                              className="flex-1 py-2.5 rounded-lg bg-blue-600"
+                            >
+                              <Text className="text-center text-xs font-semibold text-white">Pick a new time</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              onPress={() => keepConflictCancelled(request)}
+                              disabled={conflictBusyId === request.request_id}
+                              className="flex-1 py-2.5 rounded-lg bg-white border border-gray-300"
+                            >
+                              {conflictBusyId === request.request_id ? (
+                                <ActivityIndicator size="small" color="#374151" />
+                              ) : (
+                                <Text className="text-center text-xs font-semibold text-gray-700">Keep cancelled</Text>
+                              )}
+                            </TouchableOpacity>
+                          </View>
+                        </View>
+                      ) : null}
+
+                      {request.status === 'approved' &&
+                      request.downpayment_state === 'due' &&
+                      request.downpayment_amount != null ? (
+                        <View className="mb-3 flex-row items-start gap-2 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                          <Ionicons name="wallet-outline" size={16} color="#B45309" />
+                          <Text className="flex-1 text-xs font-semibold text-amber-900">
+                            Down payment of {formatPeso(request.downpayment_amount)} due
+                            {request.downpayment_due_at
+                              ? ` by ${new Date(request.downpayment_due_at).toLocaleString('en-US', {
+                                  month: 'short',
+                                  day: 'numeric',
+                                  hour: 'numeric',
+                                  minute: '2-digit',
+                                })}`
+                              : ''}
+                            . Pay at the parish office, or this booking will be cancelled.
                           </Text>
                         </View>
                       ) : null}
@@ -1056,6 +1128,28 @@ export default function MyRequestsScreen() {
                 )}
               </TouchableOpacity>
             </View>
+          </View>
+        </View>
+      </Modal>
+
+      <RescheduleConflictModal
+        visible={!!conflictTarget}
+        request={conflictTarget}
+        onClose={() => setConflictTarget(null)}
+        onDone={async (message) => {
+          setConflictTarget(null);
+          setConflictNotice(message);
+          await fetchRequests();
+        }}
+      />
+
+      <Modal visible={!!conflictNotice} transparent animationType="fade" onRequestClose={() => setConflictNotice(null)}>
+        <View className="flex-1 bg-black/40 items-center justify-center px-6">
+          <View className="w-full max-w-sm bg-white rounded-2xl p-5">
+            <Text className="text-base font-semibold text-gray-900">{conflictNotice}</Text>
+            <TouchableOpacity onPress={() => setConflictNotice(null)} className="mt-4 py-3 rounded-xl bg-blue-600">
+              <Text className="text-center font-semibold text-white">OK</Text>
+            </TouchableOpacity>
           </View>
         </View>
       </Modal>

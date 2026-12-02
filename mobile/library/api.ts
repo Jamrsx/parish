@@ -30,6 +30,14 @@ export interface Request {
   request_id: number;
   user_id: number;
   service_id: number;
+  /** Down payment to keep the booking (null when none applies) */
+  downpayment_amount?: number | null;
+  /** The booking is cancelled if the down payment isn't paid by this time */
+  downpayment_due_at?: string | null;
+  downpayment_state?: 'none' | 'paid' | 'due' | 'overdue';
+  /** True when its time was booked by another request and the parishioner hasn't chosen yet */
+  slot_conflict?: boolean;
+  slot_conflict_choice?: 'rescheduled' | 'cancelled' | null;
   preferred_date: string;
   preferred_time: string;
   status: 'pending' | 'approved' | 'done' | 'cancelled';
@@ -227,6 +235,22 @@ async login(login: string, password: string): Promise<ApiResponse<{ user: User; 
       await this.setToken(response.data.token);
     }
     return response;
+  }
+
+  /** Save this phone's Expo push token so parish notifications reach it */
+  async savePushToken(token: string, platform: string): Promise<ApiResponse<null>> {
+    return this.request('/parishioner/push-token', {
+      method: 'POST',
+      body: JSON.stringify({ token, platform }),
+    });
+  }
+
+  /** Remove this phone's push token (on logout) */
+  async deletePushToken(token: string): Promise<ApiResponse<null>> {
+    return this.request('/parishioner/push-token', {
+      method: 'DELETE',
+      body: JSON.stringify({ token }),
+    });
   }
 
   async logout(): Promise<ApiResponse<null>> {
@@ -439,6 +463,23 @@ async login(login: string, password: string): Promise<ApiResponse<{ user: User; 
     ApiResponse<{ expired_count: number; expiry_minutes: number }>
   > {
     return this.request('/parishioner/manage-requests/expire-pending', { method: 'POST' });
+  }
+
+  /** Pick a new date and time for a request whose time was booked by someone else */
+  async rescheduleConflict(
+    requestId: number,
+    preferred_date: string,
+    preferred_time: string
+  ): Promise<ApiResponse<Request>> {
+    return this.request(`/parishioner/requests/${requestId}/conflict/reschedule`, {
+      method: 'POST',
+      body: JSON.stringify({ preferred_date, preferred_time }),
+    });
+  }
+
+  /** Keep a request whose time was booked by someone else cancelled */
+  async keepConflictCancelled(requestId: number): Promise<ApiResponse<Request>> {
+    return this.request(`/parishioner/requests/${requestId}/conflict/keep-cancelled`, { method: 'POST' });
   }
 
   async cancelOwnRequest(

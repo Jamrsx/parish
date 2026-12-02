@@ -88,6 +88,7 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::post('/{id}/pay', [ManageRequestController::class, 'pay']);
             Route::post('/{id}/reschedule', [ManageRequestController::class, 'reschedule']);
             Route::post('/{id}/assign-priest', [ManageRequestController::class, 'assignPriest']);
+            Route::post('/{id}/downpayment-due', [ManageRequestController::class, 'updateDownpaymentDue']);
             Route::get('/form-details', [ManageRequestController::class, 'getFormDetails']);
             Route::get('/export', [ManageRequestController::class, 'export']);
         });
@@ -129,6 +130,8 @@ Route::middleware('auth:sanctum')->group(function () {
         });
         Route::get('/secretary/monthly-overview', [SecretaryDashboardController::class, 'monthlyOverview']);
         Route::get('/cashier/monthly-overview', [SecretaryDashboardController::class, 'monthlyOverview']);
+        // Plain-language dashboard insights (?for=secretary|cashier)
+        Route::get('/dashboard/insights', [SecretaryDashboardController::class, 'insights']);
 
         // Cashier finance
         Route::prefix('cashier')->group(function () {
@@ -282,7 +285,14 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/manage-requests/expire-pending', [ManageRequestController::class, 'expirePendingRequests']);
         Route::get('/requests', [ManageRequestController::class, 'getUserRequests']);
         Route::post('/requests/{id}/cancel', [ManageRequestController::class, 'cancelOwnRequest']);
+        // Request lost its time to another booking: pick a new time, or keep it cancelled
+        Route::post('/requests/{id}/conflict/reschedule', [ManageRequestController::class, 'rescheduleConflict']);
+        Route::post('/requests/{id}/conflict/keep-cancelled', [ManageRequestController::class, 'keepConflictCancelled']);
         Route::get('/statistics', [ManageRequestController::class, 'getUserStatistics']);
+
+        // Phone (push) notifications: the app saves / removes its Expo push token
+        Route::post('/push-token', [\App\Http\Controllers\PushTokenController::class, 'store']);
+        Route::delete('/push-token', [\App\Http\Controllers\PushTokenController::class, 'destroy']);
 
         // Special intentions (parishioner requests)
         Route::get('/special-intentions', [SpecialIntentionController::class, 'parishionerIndex']);

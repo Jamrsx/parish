@@ -14,6 +14,14 @@ class AppSetting extends Model
     public const INCOME_SHARE_CHURCH_PERCENT = 'income_share_church_percent';
     public const DEFAULT_INCOME_SHARE_CHURCH_PERCENT = 60;
 
+    /** Down payment required to keep a booking, as a percent of the service fee. */
+    public const DOWNPAYMENT_PERCENT = 'downpayment_percent';
+    public const DEFAULT_DOWNPAYMENT_PERCENT = 50;
+
+    /** Default down payment deadline: this many days before the service date (the secretary can change it). */
+    public const DOWNPAYMENT_DAYS_BEFORE = 'downpayment_days_before';
+    public const DEFAULT_DOWNPAYMENT_DAYS_BEFORE = 3;
+
     protected $primaryKey = 'setting_id';
 
     protected $fillable = [
@@ -45,6 +53,20 @@ class AppSetting extends Model
     public static function certificateReprintFee(): float
     {
         return round((float) static::getValue(self::CERTIFICATE_REPRINT_FEE, self::DEFAULT_CERTIFICATE_REPRINT_FEE), 2);
+    }
+
+    public static function downpaymentPercent(): int
+    {
+        $value = (int) static::getValue(self::DOWNPAYMENT_PERCENT, self::DEFAULT_DOWNPAYMENT_PERCENT);
+
+        return ($value >= 1 && $value <= 100) ? $value : self::DEFAULT_DOWNPAYMENT_PERCENT;
+    }
+
+    public static function downpaymentDaysBefore(): int
+    {
+        $value = (int) static::getValue(self::DOWNPAYMENT_DAYS_BEFORE, self::DEFAULT_DOWNPAYMENT_DAYS_BEFORE);
+
+        return ($value >= 0 && $value <= 60) ? $value : self::DEFAULT_DOWNPAYMENT_DAYS_BEFORE;
     }
 
     public static function churchSharePercent(): int

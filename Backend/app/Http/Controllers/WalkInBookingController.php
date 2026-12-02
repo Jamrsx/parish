@@ -365,6 +365,22 @@ class WalkInBookingController extends Controller
                 Log::error('Walk-in notification failed: ' . $e->getMessage());
             }
 
+            // Other pending requests for the same date and time lose it to this walk-in booking
+            try {
+                ManageRequest::cancelConflictingPendingRequests($manageRequest);
+            } catch (\Exception $e) {
+                Log::error('Walk-in same-time cancel failed: ' . $e->getMessage());
+            }
+
+            // Down payment terms (default deadline; the secretary can change it)
+            try {
+                if ($manageRequest->applyDownpaymentTerms()) {
+                    $manageRequest->createDownpaymentRequiredNotification();
+                }
+            } catch (\Exception $e) {
+                Log::error('Walk-in down payment terms failed: ' . $e->getMessage());
+            }
+
             if ($priest) {
                 try {
                     $manageRequest->createPriestAssignmentNotification($priest);

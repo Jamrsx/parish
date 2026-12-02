@@ -27,6 +27,8 @@ import { priestScheduleAPI, priestSlotFor, timeOffCovers, timeOffShortLabel } fr
 import type { AllPriestTimeOff } from "../../../../library/priestSchedule";
 import { historyAPI, type TimelineEvent } from "../../../../library/history";
 import ServiceTimelineList from "../components/history/ServiceTimelineList";
+import DownpaymentIndicator from "./components/DownpaymentIndicator";
+import DownpaymentDueModal from "./components/DownpaymentDueModal";
 
 // Define the request details interface
 interface RequestDetails {
@@ -42,6 +44,9 @@ interface RequestDetails {
   completedAt?: string | null;
   completedByName?: string | null;
   completedByRole?: string | null;
+  downpaymentAmount?: number | null;
+  downpaymentDueAt?: string | null;
+  downpaymentState?: 'none' | 'paid' | 'due' | 'overdue';
   updatedAt?: string;
   childBirthDate?: string;
   motherName?: string;
@@ -183,6 +188,9 @@ const mapRequestToScheduledService = (request: ManageRequest): ScheduledServices
       : null,
     completedByName: request.completed_by_name ?? null,
     completedByRole: request.completed_by_role ?? null,
+    downpaymentAmount: request.downpayment_amount ?? null,
+    downpaymentDueAt: request.downpayment_due_at ?? null,
+    downpaymentState: request.downpayment_state ?? 'none',
   };
 
   const base = {
@@ -488,6 +496,7 @@ const ScheduledServices: React.FC = () => {
   // Activity timeline (exact date and time of each step) for the open service
   const [activity, setActivity] = useState<{ id: number; events: TimelineEvent[]; error: string | null } | null>(null);
   const [showDiscardModal, setShowDiscardModal] = useState(false);
+  const [showDueModal, setShowDueModal] = useState(false);
   const [discardReason, setDiscardReason] = useState('');
   const [discardSubmitting, setDiscardSubmitting] = useState(false);
   const { bookedSlots } = useBookedTimeSlots(
@@ -1320,6 +1329,27 @@ const renderDetailModal = () => {
                   ['Service fee', <span className="tabular-nums">{formatPeso(details.serviceFee)}</span>],
                   ['Amount paid', <span className="tabular-nums">{formatPeso(details.amountPaid)}</span>],
                   ['Status', <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${paymentTone}`}>{paymentLabel}</span>],
+                  ...(details.downpaymentState && details.downpaymentState !== 'none'
+                    ? ([[
+                        'Down payment',
+                        <span className="flex flex-col items-end gap-1">
+                          <DownpaymentIndicator
+                            amount={details.downpaymentAmount}
+                            dueAt={details.downpaymentDueAt}
+                            state={details.downpaymentState}
+                          />
+                          {!isCompleted && (details.downpaymentState === 'due' || details.downpaymentState === 'overdue') && (
+                            <button
+                              type="button"
+                              onClick={() => setShowDueModal(true)}
+                              className="text-xs font-medium text-blue-700 underline underline-offset-2 hover:text-blue-900"
+                            >
+                              Change due date
+                            </button>
+                          )}
+                        </span>,
+                      ]] as Array<[string, React.ReactNode]>)
+                    : []),
                 ])}
               </div>
             )}
@@ -1622,6 +1652,34 @@ const renderDetailModal = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {showDueModal && selectedService?.requestDetails?.downpaymentAmount != null && (
+        <DownpaymentDueModal
+          requestId={selectedService.id}
+          label={`${selectedService.type} for ${selectedService.name}`}
+          amount={selectedService.requestDetails.downpaymentAmount}
+          dueAt={selectedService.requestDetails.downpaymentDueAt}
+          serviceDate={selectedService.date}
+          onClose={() => setShowDueModal(false)}
+          onSaved={(updated, message) => {
+            setShowDueModal(false);
+            setSelectedService((prev) =>
+              prev && prev.requestDetails
+                ? {
+                    ...prev,
+                    requestDetails: {
+                      ...prev.requestDetails,
+                      downpaymentDueAt: updated.downpayment_due_at ?? prev.requestDetails.downpaymentDueAt,
+                      downpaymentState: updated.downpayment_state ?? prev.requestDetails.downpaymentState,
+                    },
+                  }
+                : prev
+            );
+            fetchServices();
+            showSuccess(message);
+          }}
+        />
       )}
 
       {/* Discard Booking Modal */}

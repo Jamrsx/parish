@@ -16,6 +16,9 @@ class Kernel extends ConsoleKernel
 
         // Day-before reminders: sent from 8:00 AM, discarded at 9:00 PM (needs a cron job running schedule:run)
         $schedule->command('reminders:services')->everyFifteenMinutes();
+
+        // Down payment reminders and cancelling unpaid bookings (also runs when the secretary or parishioner opens their lists)
+        $schedule->command('downpayments:enforce')->everyFifteenMinutes();
     }
 
     /**

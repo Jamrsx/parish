@@ -31,6 +31,13 @@ class ManageRequestController extends Controller
             Log::error('Expiring pending requests failed: ' . $e->getMessage());
         }
 
+        // Cancel bookings whose down payment was not paid by its deadline
+        try {
+            ManageRequest::enforceDownpayments();
+        } catch (\Exception $e) {
+            Log::error('Down payment enforcement failed: ' . $e->getMessage());
+        }
+
         $query = ManageRequest::with([
             'user',
             'service',
@@ -47,6 +54,14 @@ class ManageRequestController extends Controller
         // Filter by status
         if ($request->has('status') && $request->status !== 'all' && $request->status !== '') {
             $query->where('status', $request->status);
+        }
+
+        // Booked services still waiting for their down payment
+        if ($request->query('downpayment') === 'awaiting') {
+            $query->where('status', 'approved')
+                ->whereNotNull('downpayment_amount')
+                ->whereColumn('amount_paid', '<', 'downpayment_amount')
+                ->where('payment_status', '!=', 'paid');
         }
 
         // Filter by payment status
@@ -138,6 +153,16 @@ class ManageRequestController extends Controller
             'completed_at' => $request->completed_at,
             // Pending requests auto-cancel at this time (null when they don't expire)
             'expires_at' => $request->expiresAt()?->toIso8601String(),
+            // Down payment to keep a booking (null amount when none applies)
+            'downpayment_amount' => $request->downpayment_amount !== null ? (float) $request->downpayment_amount : null,
+            'downpayment_due_at' => $request->downpayment_due_at?->toIso8601String(),
+            'downpayment_state' => $request->downpaymentState(),
+            // Lost its time to another booking; the parishioner chooses to reschedule or keep it cancelled
+            'slot_conflict' => $request->hasOpenSlotConflict(),
+            'slot_conflict_at' => $request->slot_conflict_at?->toIso8601String(),
+            'slot_conflict_choice' => $request->slot_conflict_choice,
+            // Other pending requests for the same date and time (approving this one cancels them)
+            'same_time_pending_count' => $request->status === 'pending' ? $request->pendingRequestsForSameTime()->count() : 0,
             'completed_by' => $request->completed_by,
             'completed_by_name' => $request->completedBy?->full_name_with_title,
             'completed_by_role' => $request->completedBy?->role,
@@ -525,6 +550,23 @@ class ManageRequestController extends Controller
 
             // Store old status before updating
             $oldStatus = $manageRequest->status;
+
+            // Its time may already be booked by another approved request
+            if ($manageRequest->status === 'pending' && $manageRequest->preferred_date && $manageRequest->preferred_time) {
+                $manageRequest->loadMissing('service');
+                $isTimed = empty($manageRequest->certificate_form_id) && !$manageRequest->isSpecialIntention();
+                if ($isTimed && ManageRequest::isTimeSlotTakenGlobally(
+                    \Illuminate\Support\Carbon::parse($manageRequest->preferred_date)->toDateString(),
+                    ManageRequest::normalizeTime($manageRequest->preferred_time),
+                    $manageRequest->request_id,
+                    $manageRequest->service
+                )) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'This time is already booked by another request. Reschedule this request to a free time first.',
+                    ], 422);
+                }
+            }
 
             if (!$manageRequest->approve($user)) {
                 return response()->json([
@@ -1563,6 +1605,111 @@ class ManageRequestController extends Controller
     /**
      * Parishioner cancels their own pending request.
      */
+    /**
+     * Parishioner picks a new date and time for a request that lost its time to another booking.
+     * The request goes back to pending with its form kept.
+     */
+    public function rescheduleConflict(Request $request, $id)
+    {
+        /** @var User|null $user */
+        $user = $request->user();
+        if (!$user || !$user->isParishioner()) {
+            return response()->json(['success' => false, 'message' => 'Only parishioners can do this.'], 403);
+        }
+
+        $validator = Validator::make($request->all(), [
+            'preferred_date' => 'required|date_format:Y-m-d|after_or_equal:today',
+            'preferred_time' => 'required|date_format:H:i',
+        ], [
+            'preferred_date.after_or_equal' => 'Choose today or a later date.',
+        ]);
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'message' => $validator->errors()->first()], 422);
+        }
+
+        $manageRequest = ManageRequest::with('service')->find($id);
+        if (!$manageRequest || (int) $manageRequest->user_id !== (int) $user->user_id) {
+            return response()->json(['success' => false, 'message' => 'Request not found.'], 404);
+        }
+        if (!$manageRequest->hasOpenSlotConflict()) {
+            return response()->json(['success' => false, 'message' => 'This request no longer needs a new time.'], 422);
+        }
+
+        $date = $request->preferred_date;
+        $time = $request->preferred_time;
+        $problem = ManageRequest::validateGlobalSchedule($date, $time, $manageRequest->request_id, $manageRequest->service);
+        if ($problem) {
+            return response()->json(['success' => false, 'message' => $problem], 422);
+        }
+
+        $oldWhen = $manageRequest->notificationScheduleLabel();
+        $manageRequest->update([
+            'status' => 'pending',
+            'preferred_date' => $date,
+            'preferred_time' => $time . ':00',
+            'cancelled_reason' => null,
+            'cancelled_by' => null,
+            'slot_conflict_choice' => 'rescheduled',
+            'resubmitted_at' => now(),
+        ]);
+
+        $form = $manageRequest->form;
+        if ($form) {
+            $form->update(['preferred_date' => $date, 'preferred_time' => $time . ':00']);
+        }
+
+        try {
+            \App\Models\Notification::create([
+                'user_id' => $user->user_id,
+                'request_id' => $manageRequest->request_id,
+                'type' => 'request_pending',
+                'title' => 'Request Sent Again',
+                'message' => 'Your ' . $manageRequest->notificationServiceLabel() . " request was moved from {$oldWhen} to "
+                    . $manageRequest->fresh()->notificationScheduleLabel() . ' and is pending review.',
+                'status' => 'unread',
+            ]);
+        } catch (\Exception $e) {
+            Log::error('Reschedule-after-conflict notification failed: ' . $e->getMessage());
+        }
+
+        Log::info('Parishioner rescheduled a request that lost its time', [
+            'request_id' => $manageRequest->request_id,
+            'to' => "$date $time",
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Your request was sent again for the new date and time and is pending review.',
+            'data' => $this->transformRequest($manageRequest->fresh(['user', 'service'])),
+        ]);
+    }
+
+    /** Parishioner keeps a request that lost its time cancelled. */
+    public function keepConflictCancelled(Request $request, $id)
+    {
+        /** @var User|null $user */
+        $user = $request->user();
+        if (!$user || !$user->isParishioner()) {
+            return response()->json(['success' => false, 'message' => 'Only parishioners can do this.'], 403);
+        }
+
+        $manageRequest = ManageRequest::with('service')->find($id);
+        if (!$manageRequest || (int) $manageRequest->user_id !== (int) $user->user_id) {
+            return response()->json(['success' => false, 'message' => 'Request not found.'], 404);
+        }
+        if (!$manageRequest->hasOpenSlotConflict()) {
+            return response()->json(['success' => false, 'message' => 'This request no longer needs a choice.'], 422);
+        }
+
+        $manageRequest->update(['slot_conflict_choice' => 'cancelled']);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'The request stays cancelled.',
+            'data' => $this->transformRequest($manageRequest->fresh(['user', 'service'])),
+        ]);
+    }
+
     public function cancelOwnRequest(Request $request, $id)
     {
         /** @var User|null $user */
@@ -1840,6 +1987,78 @@ class ManageRequestController extends Controller
     /**
      * Update request status for priest
      */
+    /**
+     * Secretary changes the down payment deadline of a booked service.
+     * The new date must be between today and the service date; the deadline is the end of that day
+     * (or the service start time when it is on the service date).
+     */
+    public function updateDownpaymentDue(Request $request, $id)
+    {
+        $validator = Validator::make($request->all(), [
+            'due_date' => 'required|date_format:Y-m-d',
+        ], [
+            'due_date.required' => 'Choose the down payment due date.',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'message' => $validator->errors()->first()], 422);
+        }
+
+        $manageRequest = ManageRequest::with('service')->find($id);
+        if (!$manageRequest) {
+            return response()->json(['success' => false, 'message' => 'Request not found.'], 404);
+        }
+
+        if ($manageRequest->status !== 'approved' || !$manageRequest->requiresDownpayment()) {
+            return response()->json(['success' => false, 'message' => 'Only booked services with a fee have a down payment deadline.'], 422);
+        }
+
+        if ($manageRequest->downpayment_amount !== null && $manageRequest->isDownpaymentPaid()) {
+            return response()->json(['success' => false, 'message' => 'The down payment is already paid.'], 422);
+        }
+
+        $start = $manageRequest->serviceStartsAt();
+        $day = \Illuminate\Support\Carbon::parse($request->due_date);
+
+        if ($day->lt(now()->startOfDay())) {
+            return response()->json(['success' => false, 'message' => 'The due date cannot be in the past.'], 422);
+        }
+        if ($start && $day->gt($start->copy()->startOfDay())) {
+            return response()->json(['success' => false, 'message' => 'The due date must be on or before the service date (' . $start->format('M d, Y') . ').'], 422);
+        }
+
+        $dueAt = $day->copy()->endOfDay();
+        if ($start && $dueAt->gt($start)) {
+            $dueAt = $start->copy();
+        }
+
+        $oldDue = $manageRequest->downpayment_due_at;
+        $manageRequest->applyDownpaymentTerms($dueAt);
+        $manageRequest->refresh();
+
+        // Let the parishioner know the new deadline
+        if (!$oldDue || !$oldDue->equalTo($manageRequest->downpayment_due_at)) {
+            try {
+                $manageRequest->createDownpaymentRequiredNotification();
+            } catch (\Exception $e) {
+                Log::error('Down payment due notification failed: ' . $e->getMessage());
+            }
+        }
+
+        Log::info('Down payment due date changed', [
+            'request_id' => $manageRequest->request_id,
+            'from' => $oldDue?->toDateTimeString(),
+            'to' => $manageRequest->downpayment_due_at?->toDateTimeString(),
+            'by' => auth('sanctum')->id(),
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Down payment due ' . $manageRequest->downpayment_due_at->format('M d, Y g:i A') . '. The parishioner has been notified.',
+            'data' => $this->transformRequest($manageRequest->fresh(['user', 'service'])),
+        ]);
+    }
+
     /**
      * Priest marks one of their assigned services as completed.
      * Same rules as the secretary: only Booked (approved) services, and not before the scheduled date and time.

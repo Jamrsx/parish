@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../library/api';
+import { unregisterPushNotifications } from '../library/pushNotifications';
 import type { User } from '../library/api';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
@@ -46,6 +47,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsLoading(true);
     setAuthError(null); 
     try {
+      // Stop this phone getting notifications for the account that is logging out
+      await unregisterPushNotifications();
       await api.logout();
       setUser(null);
       setIsAuthenticated(false);

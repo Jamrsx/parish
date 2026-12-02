@@ -81,3 +81,22 @@ export const secretaryDashboardAPI = {
     );
   },
 };
+
+export type InsightTone = 'good' | 'warn' | 'info';
+
+export interface DashboardInsight {
+  key: string;
+  tone: InsightTone;
+  /** trend_up | trend_down | requests | service | calendar | cancelled | attention | check | income | expense */
+  icon: string;
+  text: string;
+}
+
+export const dashboardInsightsAPI = {
+  /** Plain-language insights for the month: requests/schedule for the secretary, money for the cashier */
+  get: (forRole: 'secretary' | 'cashier', year?: number, month?: number) =>
+    api.get<{ success: boolean; message?: string; data: { month_label: string; insights: DashboardInsight[] } }>(
+      '/admin/dashboard/insights',
+      { params: { for: forRole, year, month } }
+    ),
+};

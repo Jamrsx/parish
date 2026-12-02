@@ -116,6 +116,11 @@ const NOTIFICATION_CONFIG = {
   request_rescheduled: { icon: 'calendar', color: '#8B5CF6', bgColor: '#EDE9FE' },
   // Day-before reminder for a booked service (shown 8:00 AM to 9:00 PM)
   service_reminder: { icon: 'alarm', color: '#0369A1', bgColor: '#E0F2FE' },
+  // Down payment needed to keep a booking, and the reminder a day before it is due
+  downpayment_required: { icon: 'wallet', color: '#B45309', bgColor: '#FEF3C7' },
+  downpayment_reminder: { icon: 'alarm', color: '#B45309', bgColor: '#FEF3C7' },
+  // Requested time was booked by someone else
+  slot_taken: { icon: 'swap-horizontal', color: '#B91C1C', bgColor: '#FEE2E2' },
 
   // Other notification types
   new_message: { icon: 'chatbubble', color: '#3B82F6', bgColor: '#DBEAFE' },

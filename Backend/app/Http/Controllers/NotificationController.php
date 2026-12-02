@@ -48,6 +48,13 @@ class NotificationController extends Controller
         }
 
         try {
+            ManageRequest::enforceDownpayments($user->user_id);
+            ManageRequest::syncDownpaymentReminders($user->user_id);
+        } catch (\Exception $e) {
+            \Illuminate\Support\Facades\Log::error('Down payment sync failed: ' . $e->getMessage());
+        }
+
+        try {
             ManageRequest::syncServiceReminders($user->user_id);
         } catch (\Exception $e) {
             \Illuminate\Support\Facades\Log::error('Service reminder sync failed: ' . $e->getMessage());

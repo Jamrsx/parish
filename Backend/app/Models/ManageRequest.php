@@ -33,6 +33,12 @@ class ManageRequest extends Model
         'approved_at',
         'completed_at',
         'completed_by',
+        'downpayment_amount',
+        'downpayment_due_at',
+        'slot_conflict_at',
+        'slot_conflict_with',
+        'slot_conflict_choice',
+        'resubmitted_at',
         'rescheduled_by',
         'reschedule_reason',
     ];
@@ -43,6 +49,9 @@ class ManageRequest extends Model
         'payment_date' => 'datetime',
         'approved_at' => 'datetime',
         'completed_at' => 'datetime',
+        'downpayment_due_at' => 'datetime',
+        'slot_conflict_at' => 'datetime',
+        'resubmitted_at' => 'datetime',
         'amount_paid' => 'decimal:2',
         'is_resident' => 'boolean',
     ];
@@ -324,8 +333,10 @@ class ManageRequest extends Model
      */
     public function scopeHoldingTimeSlot($query)
     {
+        // Pending requests don't hold a time: several people may request it, and approving one
+        // cancels the others (see cancelConflictingPendingRequests).
         return static::onlyScheduledServices($query->where(function ($q) {
-            $q->whereIn('status', self::blockingStatuses())
+            $q->where('status', 'approved')
                 ->orWhere('status', 'done')
                 ->orWhere(fn ($c) => $c->where('status', 'cancelled')->whereNotNull('approved_at'));
         }));
@@ -600,6 +611,11 @@ class ManageRequest extends Model
 
         $this->update($updateData);
 
+        // A moved booking that still owes its down payment gets a fresh default deadline
+        if ($this->status === 'approved' && $this->downpayment_amount !== null && !$this->isDownpaymentPaid()) {
+            $this->applyDownpaymentTerms();
+        }
+
         // Update the associated form
         $form = $this->form;
         if ($form) {
@@ -734,7 +750,7 @@ class ManageRequest extends Model
             return null;
         }
 
-        return $this->created_at->copy()->addMinutes(static::expiryMinutes());
+        return ($this->resubmitted_at ?? $this->created_at)->copy()->addMinutes(static::expiryMinutes());
     }
 
     public static function expirePendingRequests(?int $userId = null): int
@@ -787,6 +803,14 @@ class ManageRequest extends Model
 
         // Keep Special Intention handover in sync so cashier can see it.
         $this->syncLinkedSpecialIntentionOnApprove();
+
+        // Other pending requests for the same date and time lose it to this booking
+        static::cancelConflictingPendingRequests($this);
+
+        // Down payment terms (default deadline; the secretary can change it)
+        if ($this->applyDownpaymentTerms()) {
+            $this->createDownpaymentRequiredNotification();
+        }
 
         return true;
     }
@@ -1142,5 +1166,316 @@ class ManageRequest extends Model
         }
 
         return $created;
+    }
+
+    // ============ DOWN PAYMENT ============
+
+    public const DOWNPAYMENT_REMINDER_TYPE = 'downpayment_reminder';
+    public const DOWNPAYMENT_REQUIRED_TYPE = 'downpayment_required';
+
+    /** Booked services with a fee need a down payment; certificates and special intentions don't. */
+    public function requiresDownpayment(): bool
+    {
+        $this->loadMissing('service');
+        $service = $this->service;
+
+        if (!$service || (float) $service->fee <= 0 || $this->isSpecialIntention()) {
+            return false;
+        }
+
+        $isCertificate = !empty($this->certificate_form_id)
+            || $service->category === 'certificate'
+            || str_contains(strtolower((string) $service->service_type), 'certificate');
+
+        return !$isCertificate;
+    }
+
+    /** Scheduled start of the service, or null when it has no date. */
+    public function serviceStartsAt(): ?Carbon
+    {
+        if (!$this->preferred_date) {
+            return null;
+        }
+        $time = self::normalizeTime($this->preferred_time) ?: '00:00';
+
+        return Carbon::parse(Carbon::parse($this->preferred_date)->format('Y-m-d') . ' ' . $time);
+    }
+
+    /**
+     * Default deadline: end of the day N days before the service (setting), never earlier than
+     * the end of today, and never later than the service start.
+     */
+    public function defaultDownpaymentDueAt(): ?Carbon
+    {
+        $start = $this->serviceStartsAt();
+        if (!$start) {
+            return null;
+        }
+
+        $due = $start->copy()->subDays(AppSetting::downpaymentDaysBefore())->endOfDay();
+        if ($due->lt(now()->endOfDay())) {
+            $due = now()->endOfDay();
+        }
+        if ($due->gt($start)) {
+            $due = $start->copy();
+        }
+
+        return $due;
+    }
+
+    /**
+     * Set the down payment amount (percent of the fee) and deadline on a booked service.
+     * Returns false when no down payment applies (no fee, certificate, special intention,
+     * or the service has already started).
+     */
+    public function applyDownpaymentTerms(?Carbon $dueAt = null): bool
+    {
+        if (!$this->requiresDownpayment()) {
+            return false;
+        }
+
+        $start = $this->serviceStartsAt();
+        if (!$start || $start->lte(now())) {
+            return false;
+        }
+
+        $amount = round((float) $this->service->fee * AppSetting::downpaymentPercent() / 100, 2);
+        $this->update([
+            'downpayment_amount' => $amount,
+            'downpayment_due_at' => $dueAt ?? $this->defaultDownpaymentDueAt(),
+        ]);
+
+        return true;
+    }
+
+    public function isDownpaymentPaid(): bool
+    {
+        if ($this->downpayment_amount === null) {
+            return true;
+        }
+
+        return $this->payment_status === 'paid'
+            || round((float) $this->amount_paid, 2) >= round((float) $this->downpayment_amount, 2);
+    }
+
+    /** 'none' | 'paid' | 'due' | 'overdue' for a booked service. */
+    public function downpaymentState(): string
+    {
+        if ($this->downpayment_amount === null || !in_array($this->status, ['approved', 'done', 'cancelled'], true)) {
+            return 'none';
+        }
+        if ($this->isDownpaymentPaid()) {
+            return 'paid';
+        }
+
+        return $this->downpayment_due_at && $this->downpayment_due_at->isPast() ? 'overdue' : 'due';
+    }
+
+    private function downpaymentDueLabel(): string
+    {
+        return $this->downpayment_due_at ? $this->downpayment_due_at->format('M d, Y g:i A') : 'the deadline';
+    }
+
+    public function createDownpaymentRequiredNotification(): ?Notification
+    {
+        if (!$this->user_id || $this->downpayment_amount === null) {
+            return null;
+        }
+
+        return Notification::create([
+            'user_id' => $this->user_id,
+            'request_id' => $this->request_id,
+            'type' => self::DOWNPAYMENT_REQUIRED_TYPE,
+            'title' => 'Down Payment Required',
+            'message' => $this->notificationRequestPhrase() . ' is booked. Please pay the down payment of ₱'
+                . number_format((float) $this->downpayment_amount, 2) . ' at the parish office by '
+                . $this->downpaymentDueLabel() . ', or the booking will be cancelled.',
+            'status' => 'unread',
+        ]);
+    }
+
+    /**
+     * Remind each parishioner once, within the last 24 hours before the deadline,
+     * about a down payment that is still unpaid.
+     */
+    public static function syncDownpaymentReminders(?int $userId = null): int
+    {
+        $query = static::with('service')
+            ->where('status', 'approved')
+            ->whereNotNull('downpayment_amount')
+            ->where('downpayment_due_at', '>', now())
+            ->where('downpayment_due_at', '<=', now()->addDay())
+            ->whereNotNull('user_id');
+
+        if ($userId !== null) {
+            $query->where('user_id', $userId);
+        }
+
+        $sent = 0;
+        foreach ($query->get() as $row) {
+            if ($row->isDownpaymentPaid()) {
+                continue;
+            }
+
+            $alreadySent = Notification::withTrashed()
+                ->where('request_id', $row->request_id)
+                ->where('type', self::DOWNPAYMENT_REMINDER_TYPE)
+                ->where('created_at', '>=', now()->subDay())
+                ->exists();
+            if ($alreadySent) {
+                continue;
+            }
+
+            Notification::create([
+                'user_id' => $row->user_id,
+                'request_id' => $row->request_id,
+                'type' => self::DOWNPAYMENT_REMINDER_TYPE,
+                'title' => 'Down Payment Due Soon',
+                'message' => 'Reminder: the down payment of ₱' . number_format((float) $row->downpayment_amount, 2)
+                    . ' for ' . lcfirst($row->notificationRequestPhrase()) . ' is due by ' . $row->downpaymentDueLabel()
+                    . '. Please pay at the parish office, or the booking will be cancelled.',
+                'status' => 'unread',
+            ]);
+            $sent++;
+        }
+
+        return $sent;
+    }
+
+    /** Cancel booked services whose down payment was not paid by the deadline. */
+    public static function enforceDownpayments(?int $userId = null): int
+    {
+        $query = static::with('service')
+            ->where('status', 'approved')
+            ->whereNotNull('downpayment_amount')
+            ->where('downpayment_due_at', '<=', now());
+
+        if ($userId !== null) {
+            $query->where('user_id', $userId);
+        }
+
+        $cancelled = 0;
+        foreach ($query->get() as $row) {
+            if ($row->isDownpaymentPaid()) {
+                continue;
+            }
+
+            $reason = 'The down payment of ₱' . number_format((float) $row->downpayment_amount, 2)
+                . ' was not paid by ' . $row->downpaymentDueLabel() . '.';
+            $row->update([
+                'status' => 'cancelled',
+                'cancelled_reason' => $reason,
+                'cancelled_by' => null,
+            ]);
+
+            try {
+                $row->createStatusNotification('approved');
+            } catch (\Exception $e) {
+                Log::error('Down payment cancel notification failed: ' . $e->getMessage());
+            }
+
+            Log::info('Booking cancelled: down payment not paid', [
+                'request_id' => $row->request_id,
+                'due_at' => $row->downpayment_due_at?->toDateTimeString(),
+            ]);
+            $cancelled++;
+        }
+
+        return $cancelled;
+    }
+
+    // ============ SAME-TIME REQUESTS ============
+
+    public const SLOT_TAKEN_TYPE = 'slot_taken';
+
+    /** Time slots this request occupies on its date (a 5-hour block for Marriage / Funeral Mass). */
+    public function occupiedTimeSlots(): array
+    {
+        $this->loadMissing('service');
+
+        return self::occupiedSlots($this->preferred_time, $this->service);
+    }
+
+    /** True for a request whose time was given to another booking and still waits for the parishioner's choice. */
+    public function hasOpenSlotConflict(): bool
+    {
+        return $this->status === 'cancelled' && $this->slot_conflict_at !== null && $this->slot_conflict_choice === null;
+    }
+
+    /** Other pending requests that want the same date and time as this one. */
+    public function pendingRequestsForSameTime()
+    {
+        if (!$this->preferred_date) {
+            return collect();
+        }
+
+        $mine = $this->occupiedTimeSlots();
+        if ($mine === []) {
+            return collect();
+        }
+
+        return static::with('service')
+            ->where('status', 'pending')
+            ->where('request_id', '!=', $this->request_id)
+            ->whereDate('preferred_date', Carbon::parse($this->preferred_date)->toDateString())
+            ->whereNull('certificate_form_id')
+            ->whereDoesntHave('service', function ($q) {
+                $q->where('category', 'certificate')
+                    ->orWhere('form_handler', 'special_intention')
+                    ->orWhere('service_type', 'Special Intention')
+                    ->orWhere('service_type', 'like', '%Certificate%');
+            })
+            ->get()
+            ->filter(fn (self $other) => array_intersect($mine, $other->occupiedTimeSlots()) !== [])
+            ->values();
+    }
+
+    /**
+     * After a booking is approved, cancel every other pending request for the same date and time and
+     * notify each parishioner in the app so they can reschedule or keep it cancelled.
+     */
+    public static function cancelConflictingPendingRequests(self $booked): int
+    {
+        if ($booked->isSpecialIntention() || !empty($booked->certificate_form_id)) {
+            return 0;
+        }
+
+        $when = $booked->notificationScheduleLabel() ?? 'that time';
+        $count = 0;
+
+        foreach ($booked->pendingRequestsForSameTime() as $other) {
+            $other->update([
+                'status' => 'cancelled',
+                'cancelled_by' => null,
+                'cancelled_reason' => "Your requested time ({$when}) was booked by another request.",
+                'slot_conflict_at' => now(),
+                'slot_conflict_with' => $booked->request_id,
+                'slot_conflict_choice' => null,
+            ]);
+
+            if ($other->user_id) {
+                try {
+                    Notification::create([
+                        'user_id' => $other->user_id,
+                        'request_id' => $other->request_id,
+                        'type' => self::SLOT_TAKEN_TYPE,
+                        'title' => 'Requested Time No Longer Available',
+                        'message' => $other->notificationRequestPhrase(false) . " for {$when} was cancelled because that time was booked by another request. "
+                            . 'Open My Requests to pick a new date and time, or keep it cancelled.',
+                        'status' => 'unread',
+                    ]);
+                } catch (\Exception $e) {
+                    Log::error('Slot taken notification failed: ' . $e->getMessage());
+                }
+            }
+
+            Log::info('Pending request cancelled: time booked by another request', [
+                'request_id' => $other->request_id,
+                'booked_request_id' => $booked->request_id,
+            ]);
+            $count++;
+        }
+
+        return $count;
     }
 }

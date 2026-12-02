@@ -22,6 +22,7 @@ import { useAuth } from "../../../../context/AuthContext";
 import { cashierAPI, type CashierDashboardData } from "../../../../library/cashier";
 import { splitIncome, type MonthlyOverviewData } from "../../../../library/secretary-dashboard";
 import IncomeSharingCard from "../components/IncomeSharingCard";
+import InsightsCard from "../components/InsightsCard";
 import ManageUnpaidRequest from "./Manage_Unpaid_Request";
 import MassCollections from "./Mass_Financial";
 import ParishHistory from "../components/history/ParishHistory";
@@ -552,6 +553,8 @@ const CashierHomePage: React.FC = () => {
                               </p>
                             </div>
                           </div>
+
+                          <InsightsCard forRole="cashier" year={selectedYear} month={selectedMonth} />
 
                           {monthly.sharing && (
                             <IncomeSharingCard
