@@ -1469,6 +1469,9 @@ class ManageRequest extends Model
                 }
             }
 
+            // Email too, so they can choose even without opening the app
+            static::emailSlotTaken($other, $when);
+
             Log::info('Pending request cancelled: time booked by another request', [
                 'request_id' => $other->request_id,
                 'booked_request_id' => $booked->request_id,
@@ -1477,5 +1480,41 @@ class ManageRequest extends Model
         }
 
         return $count;
+    }
+
+    /**
+     * Email the parishioner that their requested time was taken, with a link to keep it cancelled
+     * (picking a new time is done in the app). Sent after the response so approving stays fast.
+     */
+    public static function emailSlotTaken(self $request, string $when): void
+    {
+        $request->loadMissing(['user', 'service']);
+        $email = trim((string) $request->user?->email);
+        if ($email === '' || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+            return;
+        }
+
+        $send = function () use ($request, $email, $when) {
+            try {
+                $keepUrl = \Illuminate\Support\Facades\URL::temporarySignedRoute(
+                    'conflict.keep-cancelled-email',
+                    now()->addDays(7),
+                    ['id' => $request->request_id]
+                );
+                \Illuminate\Support\Facades\Mail::to($email)->send(
+                    new \App\Mail\SlotTakenMail($request, $request->notificationServiceLabel(), $when, $keepUrl)
+                );
+                Log::info('Slot taken email sent', ['request_id' => $request->request_id, 'to' => $email]);
+            } catch (\Throwable $e) {
+                Log::error('Slot taken email failed: ' . $e->getMessage(), ['request_id' => $request->request_id]);
+            }
+        };
+
+        // In a web request, send after the response; in commands and scripts, send now
+        if (app()->runningInConsole()) {
+            $send();
+        } else {
+            app()->terminating($send);
+        }
     }
 }

@@ -1684,6 +1684,40 @@ class ManageRequestController extends Controller
         ]);
     }
 
+    /**
+     * "Keep it cancelled" link from the email (signed, works for 7 days). Shows a small page.
+     */
+    public function keepConflictCancelledFromEmail(Request $request, $id)
+    {
+        $manageRequest = ManageRequest::with('service')->find($id);
+
+        if (!$manageRequest) {
+            return response()->view('emails.choice_done', [
+                'title' => 'Request not found',
+                'message' => 'This request no longer exists. Please contact the parish office if you need help.',
+            ], 404);
+        }
+
+        if ($manageRequest->hasOpenSlotConflict()) {
+            $manageRequest->update(['slot_conflict_choice' => 'cancelled']);
+            Log::info('Parishioner kept a request cancelled from the email', ['request_id' => $manageRequest->request_id]);
+
+            return response()->view('emails.choice_done', [
+                'title' => 'Your request stays cancelled',
+                'message' => 'Thank you. Your ' . $manageRequest->notificationServiceLabel() . ' request will stay cancelled. You can send a new request anytime in the app.',
+            ]);
+        }
+
+        $message = $manageRequest->status === 'pending'
+            ? 'You already picked a new time for this request. It is waiting for the parish to approve it.'
+            : 'Your choice for this request was already saved.';
+
+        return response()->view('emails.choice_done', [
+            'title' => 'Nothing more to do',
+            'message' => $message,
+        ]);
+    }
+
     /** Parishioner keeps a request that lost its time cancelled. */
     public function keepConflictCancelled(Request $request, $id)
     {

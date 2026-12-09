@@ -48,6 +48,11 @@ Route::prefix('auth')->group(function () {
 
 // Availability (public)
 Route::get('/availability/booked-slots', [AvailabilityController::class, 'getBookedSlots']);
+
+// "Keep it cancelled" link in the email sent when a requested time is taken (signed, expires in 7 days)
+Route::get('/requests/{id}/keep-cancelled', [ManageRequestController::class, 'keepConflictCancelledFromEmail'])
+    ->middleware('signed')
+    ->name('conflict.keep-cancelled-email');
 Route::get('/availability/fully-booked-dates', [AvailabilityController::class, 'getFullyBookedDates']);
 Route::get('/availability', [AvailabilityController::class, 'getAvailability']);
 Route::get('/availability/{serviceName}', [AvailabilityController::class, 'getServiceAvailability']);
